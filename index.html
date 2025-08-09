@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Lamumu Adventure — Cartoon</title>
+  <style>
+    html,body{height:100%;margin:0;background:#a7e3ff;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial}
+    #wrap{display:grid;place-items:center;min-height:100%}
+    canvas{width:min(100vw,1200px);height:calc(min(100vw,1200px)*9/16);image-rendering:crisp-edges;image-rendering:pixelated;background:#8fd5ff}
+    .badge{
+      position:absolute; left:12px; top:12px; 
+      background:rgba(255,255,255,.85); border:2px solid rgba(0,0,0,.08);
+      border-radius:12px; padding:8px 12px; font-size:14px; line-height:1.2;
+      box-shadow: 0 6px 12px rgba(0,0,0,.08); backdrop-filter: blur(6px);
+    }
+    #title{
+      position:absolute; right:12px; top:12px; font-weight:700; 
+      background:rgba(255,255,255,.85); border:2px solid rgba(0,0,0,.08);
+      border-radius:12px; padding:8px 12px; font-size:14px;
+      box-shadow: 0 6px 12px rgba(0,0,0,.08); backdrop-filter: blur(6px);
+    }
+  </style>
+</head>
+<body>
+  <div id="wrap" style="position:relative">
+    <div class="badge" id="help">← → hareket • Space zıpla</div>
+    <div class="badge" id="title">Lamumu Adventure</div>
+    <canvas id="game" width="960" height="540" aria-label="Lamumu Adventure canvas"></canvas>
+  </div>
+
+  <script>
+  // --- Setup ---
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  // Assets: cartoon cow (your maskot). If not found, we draw a cute placeholder.
+  const cowImg = new Image();
+  cowImg.src = 'assets/maskot.png'; // koymazsan yer tutucu çizim kullanılır
+
+  // World constants (cartoon feel)
+  const TILE = 40;
+  const GRAVITY = 2300;
+  const MOVE = 260;
+  const JUMP = 740;
+
+  // Palette (soft cartoon)
+  const COLORS = {
+    sky: '#8fd5ff',
+    hill1: '#bfe8ff',
+    hill2: '#d5f1ff',
+    groundTop: '#8c5b38',
+    groundBody: '#a87249',
+    platform: '#ffd89b',
+    coin: '#ffe45e'
+  };
+
+  // Simple level (use '1' as solid ground)
+  const LEVEL = [
+    "00000000000000000000000000000000000000000000000000000000",
+    "00000000000000000000000000000000000000000000000000000000",
+    "00000000000000000000000000000000000000000000000000000000",
+    "00000000000000000000000000000000000000000000000000000000",
+    "00000000000000000000000000000000000000000000000000000000",
+    "00000000000000000000000000000000000000000000000000000000",
+    "00000000000000000000000000000000000000000000000000000000",
+    "00000000000000000000000000000000000000000000000000000000",
+    "00000000000000000000000000000000000000000000000000000000",
+    "11111111111100111100000000000000011111111111111111111111",
+    "11111111111100100000000000000000010000000000000000000000",
+    "11111111111100111111100000000000011111000000000000000000",
+    "11111111111100000000100000000000000001000000000000000000",
+    "11111111111100000000100000000000000001000000000000000000",
+    "11111111111111111111111111111111111111111111111111111111",
+  ];
+
+  // Player (little cartoon cow)
+  const player = {
+    x: 2*TILE, y: 0, w: 30, h: 34,
+    vx: 0, vy: 0, onGround: false, facing: 1
+  };
+
+  // Camera
+  const camera = { x: 0, y: 0 };
+
+  // Input
+  const keys = new Set();
+  addEventListener('keydown', e => {
+    keys.add(e.code);
+    if (['ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
+  });
+  addEventListener('keyup', e => keys.delete(e.code));
+
+  // Helpers
+  const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+  function tileAt(px,py){
+    const tx = Math.floor(px / TILE), ty = Math.floor(py / TILE);
+    if (ty < 0 || ty >= LEVEL.length || tx < 0 || tx >= LEVEL[0].length) return '0';
+    return LEVEL[ty][tx];
+  }
+  function solidAt(px,py){
+    const t = tileAt(px,py);
+    return t === '1';
+  }
+
+  // Loop
+  let last = 0;
+  requestAnimationFrame(loop);
+  function loop(ts){
+    const now = ts / 1000;
+    const dt = last ? Math.min(0.033, Math.max(0, now - last)) : 0;
+    last = now;
+
+    update(dt);
+    draw();
+
+    requestAnimationFrame(loop);
+  }
+
+  // Update physics & input
+  function update(dt){
+    // Move
+    let move = 0;
+    if (keys.has('ArrowLeft')) move -= 1;
+    if (keys.has('ArrowRight')) move += 1;
+    player.vx = move * MOVE;
+    if (move) player.facing = move;
+
+    // Jump (Space)
+    if (keys.has('Space') && player.onGround){
+      player.vy = -JUMP; player.onGround = false;
+    }
+
+    // Gravity
+    player.vy += GRAVITY * dt;
+
+    // Integrate
+    let nx = player.x + player.vx * dt;
+    let ny = player.y + player.vy * dt;
+
+    // Horizontal collisions
+    const dirX = Math.sign(player.vx);
+    if (dirX !== 0){
+      const aheadX = dirX > 0 ? nx + player.w : nx;
+      const top = Math.floor(player.y / TILE);
+      const bot = Math.floor((player.y + player.h - 1) / TILE);
+      for (let ty = top; ty <= bot; ty++){
+        if (solidAt(aheadX, ty*TILE + 1)){
+          nx = dirX > 0
+            ? Math.floor(aheadX / TILE) * TILE - player.w - 0.01
+            : Math.ceil(aheadX / TILE) * TILE + 0.01;
+          player.vx = 0; break;
+        }
+      }
+    }
+
+    // Vertical collisions
+    const dirY = Math.sign(player.vy);
+    player.onGround = false;
+    if (dirY !== 0){
+      const aheadY = dirY > 0 ? ny + player.h : ny;
+      const left = Math.floor(nx / TILE);
+      const right = Math.floor((nx + player.w - 1) / TILE);
+      for (let tx = left; tx <= right; tx++){
+        if (solidAt(tx*TILE + 1, aheadY)){
+          ny = dirY > 0
+            ? Math.floor(aheadY / TILE) * TILE - player.h - 0.01
+            : Math.ceil(aheadY / TILE) * TILE + 0.01;
+          player.vy = 0; if (dirY > 0) player.onGround = true; break;
+        }
+      }
+    }
+
+    player.x = nx; player.y = ny;
+
+    // Camera follow
+    camera.x = clamp(player.x - canvas.width/2 + player.w/2, 0, LEVEL[0].length*TILE - canvas.width);
+    camera.y = 0;
+  }
+
+  // Draw
+  function draw(){
+    // sky
+    ctx.fillStyle = COLORS.sky; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+    // soft parallax hills
+    drawHills();
+
+    // world
+    ctx.save();
+    ctx.translate(-camera.x, -camera.y);
+
+    // tiles (cartoon ground with stripes)
+    for (let y=0; y<LEVEL.length; y++){
+      for (let x=0; x<LEVEL[0].length; x++){
+        if (LEVEL[y][x] !== '1') continue;
+        const px = x*TILE, py = y*TILE;
+        // body
+        ctx.fillStyle = COLORS.groundBody; ctx.fillRect(px, py, TILE, TILE);
+        // stripes
+        ctx.fillStyle = COLORS.groundTop; 
+        ctx.fillRect(px, py+TILE-8, TILE, 8);
+        ctx.fillRect(px, py+TILE-22, TILE, 6);
+      }
+    }
+
+    // player (cartoon cow)
+    drawCow(player.x, player.y, player.facing);
+
+    ctx.restore();
+
+    // level text
+    ctx.font = '700 16px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillText('Level: Meadow Start', 18, canvas.height - 18);
+    ctx.fillStyle = '#ffffff'; ctx.fillText('Level: Meadow Start', 16, canvas.height - 20);
+  }
+
+  function drawHills(){
+    const w = canvas.width, h = canvas.height;
+    // layer 1
+    ctx.fillStyle = COLORS.hill2;
+    ctx.beginPath(); ctx.moveTo(0,h*0.72);
+    for(let x=0;x<=w;x+=60){
+      const y = h*0.72 - 18*(Math.sin((x+camera.x*0.15)/130)+1);
+      ctx.lineTo(x,y);
+    }
+    ctx.lineTo(w,h); ctx.lineTo(0,h); ctx.closePath(); ctx.fill();
+    // layer 2
+    ctx.fillStyle = COLORS.hill1;
+    ctx.beginPath(); ctx.moveTo(0,h*0.80);
+    for(let x=0;x<=w;x+=80){
+      const y = h*0.80 - 24*(Math.sin((x+camera.x*0.25)/150)+1);
+      ctx.lineTo(x,y);
+    }
+    ctx.lineTo(w,h); ctx.lineTo(0,h); ctx.closePath(); ctx.fill();
+  }
+
+  // Cute placeholder cow if image missing
+  function drawCow(px,py,dir){
+    const w=34,h=36;
+    if (!cowImg.complete || cowImg.naturalWidth===0){
+      ctx.save();
+      if(dir<0){ ctx.scale(-1,1); px = -px - w; }
+      // body
+      ctx.fillStyle = '#fff8ec'; ctx.fillRect(px-2, py-2, w, h-4);
+      // spots
+      ctx.fillStyle = '#c2a383'; ctx.fillRect(px+10, py+6, 12, 10);
+      // face
+      ctx.fillStyle = '#ffe0cf'; ctx.fillRect(px+6, py+18, 22, 10);
+      // horns
+      ctx.fillStyle = '#9b5b3a'; ctx.fillRect(px+2, py-6, 6, 6);
+      ctx.fillRect(px+w-8, py-6, 6, 6);
+      // eyes
+      ctx.fillStyle = '#222'; ctx.fillRect(px+10, py+10, 3,3); ctx.fillRect(px+w-14, py+10, 3,3);
+      // legs
+      ctx.fillStyle = '#333'; ctx.fillRect(px+4, py+h-8, 6,8); ctx.fillRect(px+w-10, py+h-8, 6,8);
+      ctx.restore();
+      return;
+    }
+    ctx.save();
+    if(dir<0){ ctx.scale(-1,1); px = -px - w; }
+    ctx.drawImage(cowImg, 0,0, cowImg.width, cowImg.height, px-6, py-10, w+8, h+10);
+    ctx.restore();
+  }
+  </script>
+</body>
+</html>
